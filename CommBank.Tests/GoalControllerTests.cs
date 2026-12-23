@@ -63,12 +63,47 @@ public class GoalControllerTests
     }
 
     [Fact]
-    public async void GetForUser()
+    public async Task GetForUser()
     {
-        // Arrange
-        
+        // Arrange: two goals for the requested user and one for another user.
+        var goals = collections.GetGoals();
+        var users = collections.GetUsers();
+        var userId = users[0].Id!;
+        goals[0].UserId = userId;
+        goals[1].UserId = userId;
+        goals[2].UserId = users[1].Id;
+        goals[0].Icon = "🏠";
+        IGoalsService goalsService = new FakeGoalsService(goals, goals[0]);
+        IUsersService usersService = new FakeUsersService(users, users[0]);
+        GoalController controller = new(goalsService, usersService);
+
         // Act
-        
-        // Assert
+        controller.ControllerContext.HttpContext =
+            new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        var result = await controller.GetForUser(userId);
+
+        // Assert: only the requested user's goals appear, with the icon unchanged.
+        Assert.NotNull(result);
+        Assert.Equal(2, result!.Count);
+        Assert.Equal(new[] { goals[0].Id, goals[1].Id }, result.Select(goal => goal.Id));
+        Assert.All(result, goal => Assert.Equal(userId, goal.UserId));
+        Assert.DoesNotContain(result, goal => goal.Id == goals[2].Id);
+        Assert.Equal("🏠", result[0].Icon);
+    }
+
+    [Fact]
+    public async Task GetForUserWithoutGoals()
+    {
+        var goals = collections.GetGoals();
+        var users = collections.GetUsers();
+        goals.ForEach(goal => goal.UserId = users[0].Id);
+        IGoalsService goalsService = new FakeGoalsService(goals, goals[0]);
+        IUsersService usersService = new FakeUsersService(users, users[0]);
+        GoalController controller = new(goalsService, usersService);
+
+        var result = await controller.GetForUser(users[1].Id!);
+
+        Assert.NotNull(result);
+        Assert.Empty(result!);
     }
 }

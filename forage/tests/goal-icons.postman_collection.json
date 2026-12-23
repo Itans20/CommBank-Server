@@ -1,0 +1,170 @@
+{
+  "info": {
+    "name": "Forage goal icon persistence",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:5203"
+    },
+    {
+      "key": "goalId",
+      "value": "64a000000000000000000001"
+    },
+    {
+      "key": "userId",
+      "value": "64b000000000000000000001"
+    }
+  ],
+  "item": [
+    {
+      "name": "Read initial goal",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/Goal/{{goalId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('GET succeeds', () => pm.response.to.have.status(200));",
+              "const goal = pm.response.json();",
+              "pm.test('Initial icon is null', () => pm.expect(goal.icon).to.eql(null));",
+              "pm.collectionVariables.set('originalGoal', JSON.stringify(goal));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Save 🏠",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "const updated = {...JSON.parse(pm.collectionVariables.get('originalGoal')), icon: \"🏠\"};",
+              "pm.collectionVariables.set('expectedGoal', JSON.stringify(updated));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('PUT returns 204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{{expectedGoal}}"
+        },
+        "url": "{{baseUrl}}/api/Goal/{{goalId}}"
+      }
+    },
+    {
+      "name": "Reload 🏠",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('GET succeeds', () => pm.response.to.have.status(200));",
+              "pm.test('Icon and original goal fields persist', () => pm.expect(pm.response.json()).to.eql(JSON.parse(pm.collectionVariables.get('expectedGoal'))));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/Goal/{{goalId}}"
+      }
+    },
+    {
+      "name": "Save ✈️",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "exec": [
+              "const updated = {...JSON.parse(pm.collectionVariables.get('originalGoal')), icon: \"✈️\"};",
+              "pm.collectionVariables.set('expectedGoal', JSON.stringify(updated));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('PUT returns 204', () => pm.response.to.have.status(204));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{{expectedGoal}}"
+        },
+        "url": "{{baseUrl}}/api/Goal/{{goalId}}"
+      }
+    },
+    {
+      "name": "Reload ✈️",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('GET succeeds', () => pm.response.to.have.status(200));",
+              "pm.test('Icon and original goal fields persist', () => pm.expect(pm.response.json()).to.eql(JSON.parse(pm.collectionVariables.get('expectedGoal'))));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/Goal/{{goalId}}"
+      }
+    },
+    {
+      "name": "Verify user-specific route",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/Goal/User/{{userId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('User goals GET succeeds', () => pm.response.to.have.status(200));",
+              "const goals = pm.response.json();",
+              "pm.test('Only the two owned goals are returned', () => { pm.expect(goals).to.have.lengthOf(2); pm.expect(goals.every(g => g.userId === pm.collectionVariables.get('userId'))).to.be.true; });",
+              "pm.test('Updated icon appears in refreshed user goals', () => pm.expect(goals.find(g => g.id === pm.collectionVariables.get('goalId')).icon).to.eql('✈️'));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

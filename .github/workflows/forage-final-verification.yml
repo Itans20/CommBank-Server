@@ -1,0 +1,90 @@
+name: Forage final verification
+on:
+  push:
+    branches: [forage-task5-goal-icons]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:6
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s --health-timeout 5s --health-retries 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+      - name: Run server unit tests
+        run: dotnet test Server.sln --configuration Release --logger "console;verbosity=normal"
+      - name: Apply frontend patch and build
+        env:
+          REACT_APP_API_ROOT: http://127.0.0.1:5203
+          CI: 'false'
+        run: |
+          set -euo pipefail
+          git clone https://github.com/fencer-so/CommBank-Web.git "$RUNNER_TEMP/web"
+          cd "$RUNNER_TEMP/web"
+          git checkout --detach 73f96cf7b0643bed424ba8dcd837ae1e26d4dfcc
+          git apply --check "$GITHUB_WORKSPACE/forage/frontend/goal-icons.patch"
+          git apply "$GITHUB_WORKSPACE/forage/frontend/goal-icons.patch"
+          git diff --check
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          npm run build
+      - name: Verify API and client icon persistence
+        env:
+          MONGO_ID: ${{ job.services.mongo.id }}
+          REACT_APP_API_ROOT: http://127.0.0.1:5203
+          ASPNETCORE_ENVIRONMENT: Development
+        run: |
+          set -euo pipefail
+          docker exec "$MONGO_ID" mongosh --quiet CommBank --eval '
+            const owner = ObjectId("64b000000000000000000001");
+            const other = ObjectId("64b000000000000000000002");
+            const base = {TargetAmount:1000, TargetDate:ISODate("2027-12-01T00:00:00Z"), Balance:10, Created:ISODate("2026-12-01T00:00:00Z"), TransactionIds:[], TagIds:[]};
+            db.Goals.insertMany([
+              {...base, _id:ObjectId("64a000000000000000000001"), Name:"House", UserId:owner},
+              {...base, _id:ObjectId("64a000000000000000000002"), Name:"Travel", UserId:owner},
+              {...base, _id:ObjectId("64a000000000000000000003"), Name:"Other user", UserId:other}
+            ]);
+          '
+          npm install --prefix "$RUNNER_TEMP/newman" --no-audit --no-fund newman@6.2.1
+          cd "$GITHUB_WORKSPACE/CommBank-Server"
+          printf '%s\n' '{"ConnectionStrings":{"CommBank":"mongodb://127.0.0.1:27017"}}' > Secrets.json
+          dotnet build CommBank.csproj --configuration Release
+          dotnet bin/Release/net6.0/CommBank-Server.dll --urls http://127.0.0.1:5203 > "$RUNNER_TEMP/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          ready=false
+          for i in $(seq 1 60); do
+            if curl -fsS "$REACT_APP_API_ROOT/api/Goal/64a000000000000000000001" >/dev/null 2>&1; then ready=true; break; fi
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then cat "$RUNNER_TEMP/server.log"; exit 1; fi
+          node "$RUNNER_TEMP/newman/node_modules/newman/bin/newman.js" run "$GITHUB_WORKSPACE/forage/tests/goal-icons.postman_collection.json" --reporters cli,json --reporter-json-export "$RUNNER_TEMP/newman-results.json"
+          node "$GITHUB_WORKSPACE/forage/tests/check-client.cjs" "$RUNNER_TEMP/web"
+          docker exec "$MONGO_ID" mongosh --quiet CommBank --eval 'const d = db.Goals.findOne({_id:ObjectId("64a000000000000000000001")}); if (d.Icon !== "🎯") throw Error("Icon not stored in MongoDB"); print("MongoDB persistence confirmed.");'
+      - name: Publish test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forage-final-test-evidence
+          path: |
+            ${{ runner.temp }}/server.log
+            ${{ runner.temp }}/newman-results.json
+          if-no-files-found: warn
