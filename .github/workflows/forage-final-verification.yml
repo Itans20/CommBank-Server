@@ -31,7 +31,8 @@ jobs:
           node-version: '18'
       - name: Run server unit tests
         run: dotnet test Server.sln --configuration Release --logger "console;verbosity=normal"
-      - name: Apply frontend patch and build
+      - name: Apply frontend patch and install dependencies
+        id: web_setup
         env:
           REACT_APP_API_ROOT: http://127.0.0.1:5203
           CI: 'false'
@@ -43,8 +44,7 @@ jobs:
           git apply --check "$GITHUB_WORKSPACE/forage/frontend/goal-icons.patch"
           git apply "$GITHUB_WORKSPACE/forage/frontend/goal-icons.patch"
           git diff --check
-          npm ci --legacy-peer-deps --no-audit --no-fund
-          npm run build
+          npm install --legacy-peer-deps --no-audit --no-fund
       - name: Verify API and client icon persistence
         env:
           MONGO_ID: ${{ job.services.mongo.id }}
@@ -79,6 +79,13 @@ jobs:
           node "$RUNNER_TEMP/newman/node_modules/newman/bin/newman.js" run "$GITHUB_WORKSPACE/forage/tests/goal-icons.postman_collection.json" --reporters cli,json --reporter-json-export "$RUNNER_TEMP/newman-results.json"
           node "$GITHUB_WORKSPACE/forage/tests/check-client.cjs" "$RUNNER_TEMP/web"
           docker exec "$MONGO_ID" mongosh --quiet CommBank --eval 'const d = db.Goals.findOne({_id:ObjectId("64a000000000000000000001")}); if (d.Icon !== "🎯") throw Error("Icon not stored in MongoDB"); print("MongoDB persistence confirmed.");'
+      - name: Build frontend
+        if: always() && steps.web_setup.outcome == 'success'
+        env:
+          REACT_APP_API_ROOT: http://127.0.0.1:5203
+          CI: 'false'
+        working-directory: ${{ runner.temp }}/web
+        run: npm run build
       - name: Publish test evidence
         if: always()
         uses: actions/upload-artifact@v4

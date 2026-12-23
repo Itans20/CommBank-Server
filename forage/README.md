@@ -9,11 +9,11 @@ In a checkout of the original fencer-so/CommBank-Web repository (base commit 73f
 ```sh
 git apply --check /path/to/CommBank-Server/forage/frontend/goal-icons.patch
 git apply /path/to/CommBank-Server/forage/frontend/goal-icons.patch
-npm ci --legacy-peer-deps
+npm install --legacy-peer-deps
 REACT_APP_API_ROOT=http://localhost:5203 npm start
 ```
 
-Use a local test server and database. Do not point a test run at a shared or production API. The pre-existing updateGoal function already implements the PUT request; the new icon-selection handler calls it and only updates the Redux store after a successful save. API failures keep the existing icon visible and allow retry.
+Use a local test server and database. Do not point a test run at a shared or production API. The patch also declares the missing Font Awesome core peer dependency. The original package lock is retained for existing packages and npm install updates it. The pre-existing updateGoal function already implements the PUT request; the new icon-selection handler calls it and only updates the Redux store after a successful save. API failures keep the existing icon visible and allow retry.
 
 ## Testing
 
