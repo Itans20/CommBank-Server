@@ -1,0 +1,118 @@
+name: Forage Task 1 API verification
+
+on:
+  push:
+    branches: [forage-task1-api-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    services:
+      mongo:
+        image: mongo:6
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s --health-timeout 5s --health-retries 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '6.0.x'
+      - name: Seed isolated MongoDB with official simulation data
+        env:
+          MONGO_ID: ${{ job.services.mongo.id }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch master https://github.com/fencer-so/commbank-program.git "$RUNNER_TEMP/commbank-program"
+          for collection in Accounts Goals Tags Transactions Users; do
+            docker exec -i "$MONGO_ID" mongoimport --db CommBank --collection "$collection" --jsonArray < "$RUNNER_TEMP/commbank-program/data/$collection.json"
+          done
+          docker exec "$MONGO_ID" mongosh --quiet CommBank --eval 'const count = db.Goals.countDocuments({_id:ObjectId("62a3f587102e921da1253d32")}); if (count !== 1) throw Error("Missing official goal"); print("Official goal exists in MongoDB.");'
+      - name: Build server and run before and after Postman tests
+        env:
+          MONGO_ID: ${{ job.services.mongo.id }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          ASPNETCORE_ENVIRONMENT: Development
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/newman" --no-audit --no-fund newman@6.2.1
+          NEWMAN="$RUNNER_TEMP/newman/node_modules/newman/bin/newman.js"
+          export TEST_URL="http://127.0.0.1:5203/api/Goal/62a3f587102e921da1253d32"
+          cd "$GITHUB_WORKSPACE/CommBank-Server"
+          printf '%s\n' '{"ConnectionStrings":{"CommBank":"mongodb://127.0.0.1:27017"}}' > Secrets.json
+          pid=""
+          stop_server() {
+            if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; pid=""; fi
+          }
+          trap stop_server EXIT
+          start_server() {
+            local phase="$1"
+            dotnet build CommBank.csproj --configuration Debug
+            dotnet bin/Debug/net6.0/CommBank-Server.dll --urls http://127.0.0.1:5203 > "$RUNNER_TEMP/server-$phase.log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 60); do
+              if curl -fsS "$TEST_URL" > "$RUNNER_TEMP/goal-$phase.json" 2>/dev/null; then return; fi
+              if ! kill -0 "$pid" 2>/dev/null; then break; fi
+              sleep 1
+            done
+            cat "$RUNNER_TEMP/server-$phase.log"
+            return 1
+          }
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          url = os.environ["TEST_URL"]
+          tests = ["pm.test('GET returns HTTP 200', () => pm.response.to.have.status(200));", "pm.test('Icon is absent in the original model', () => pm.expect(pm.response.json()).not.to.have.property('icon'));"]
+          request = {"name": "Before modification", "request": {"method":"GET", "url":url}, "event":[{"listen":"test","script":{"type":"text/javascript","exec":tests}}]}
+          collection = {"info":{"name":"Forage - before modification","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}, "item":[request]}
+          (root/"before.postman.json").write_text(json.dumps(collection))
+          PY
+          start_server before
+          node "$NEWMAN" run "$RUNNER_TEMP/before.postman.json" --reporters cli,json --reporter-json-export "$RUNNER_TEMP/before-results.json"
+          stop_server
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("Models/Goal.cs")
+          source = p.read_text(encoding="utf-8-sig")
+          line = "    public string? Name { get; set; }"
+          assert source.count(line) == 1 and "public string? Icon" not in source
+          source = source.replace(line, line + "\n\n    public string? Icon { get; set; }")
+          p.write_text(source.rstrip() + "\n", encoding="utf-8")
+          PY
+          echo "Modified Goal.cs SHA-256:"
+          sha256sum Models/Goal.cs
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"])
+          url = os.environ["TEST_URL"]
+          original = json.loads((root/"goal-before.json").read_text())
+          assert "icon" not in original
+          expected = dict(original, icon="🤺")
+          put = {"name":"Update the goal icon", "request":{"method":"PUT","url":url,"header":[{"key":"Content-Type","value":"application/json"}],"body":{"mode":"raw","raw":json.dumps(expected)}}, "event":[{"listen":"test","script":{"type":"text/javascript","exec":["pm.test('PUT returns HTTP 204', () => pm.response.to.have.status(204));"]}}]}
+          get = {"name":"Confirm stored icon", "request":{"method":"GET","url":url}, "event":[{"listen":"test","script":{"type":"text/javascript","exec":["pm.test('GET returns HTTP 200', () => pm.response.to.have.status(200));", "pm.test('Icon is returned and all original goal fields are preserved', () => pm.expect(pm.response.json()).to.eql("+json.dumps(expected,ensure_ascii=True)+"));"]}}]}
+          collection = {"info":{"name":"Forage - after modification","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}, "item":[put,get]}
+          (root/"after.postman.json").write_text(json.dumps(collection))
+          PY
+          start_server after
+          node "$NEWMAN" run "$RUNNER_TEMP/after.postman.json" --reporters cli,json --reporter-json-export "$RUNNER_TEMP/after-results.json"
+          docker exec "$MONGO_ID" mongosh --quiet CommBank --eval 'const d = db.Goals.findOne({_id:ObjectId("62a3f587102e921da1253d32")}); if (d.Icon !== "🤺") throw Error("Icon was not stored in MongoDB"); print("MongoDB persistence check passed.");'
+          echo "Both Postman test runs and MongoDB verification passed."
+      - name: Publish test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: forage-task1-test-evidence
+          path: |
+            ${{ runner.temp }}/server-*.log
+            ${{ runner.temp }}/*-results.json
+            CommBank-Server/Models/Goal.cs
+          if-no-files-found: warn
